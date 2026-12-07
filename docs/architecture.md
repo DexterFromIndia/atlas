@@ -29,7 +29,7 @@ atlas/
 │       │                            # reliability, scaling, perturbations
 │       ├── providers/               # ollama, openai-compatible, anthropic, gemini
 │       ├── tools/                   # schemas, sandbox, OpenAPI/MCP importers, generator
-│       ├── cases/                   # builtin.py (32) + domains.py (198)
+│       ├── cases/                   # builtin.py (32) + domains.py (232)
 │       └── datasets/                # bfcl / tau-bench / toolbench adapters
 ├── tests/                           # pytest suite (100 tests)
 ├── scripts/make_demos.py            # renders docs/assets/*.gif

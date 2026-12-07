@@ -89,7 +89,7 @@ def _add_run_parser(subcommands) -> None:
     _add_provider_argument(parser)
 
     selection = parser.add_argument_group("case selection")
-    selection.add_argument("--suite", help="Custom test suite JSON file (or 'full' for 230 cases)")
+    selection.add_argument("--suite", help="Custom test suite JSON file (or 'full' for 264 cases)")
     selection.add_argument("--case", help="Run only one case by ID")
     selection.add_argument("--category", help="Run only one category")
     selection.add_argument("--difficulty", choices=DIFFICULTIES, help="Filter by difficulty")
@@ -209,7 +209,7 @@ Output formats: text (default), json, html, markdown
     parser.add_argument("--models", help="Comma-separated model IDs")
     parser.add_argument("--models-file", help="File with one model ID per line (# comments ok)")
     _add_provider_argument(parser)
-    parser.add_argument("--suite", help="Custom test suite JSON file (or 'full' for 230 cases)")
+    parser.add_argument("--suite", help="Custom test suite JSON file (or 'full' for 264 cases)")
     parser.add_argument("--case", help="Run only one case by ID")
     parser.add_argument("--category", help="Run only one category")
     parser.add_argument("--difficulty", choices=DIFFICULTIES, help="Filter by difficulty")

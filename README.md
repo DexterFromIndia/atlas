@@ -25,7 +25,7 @@ structure validity, precision/recall, hallucination rate, safety, and more.
 - [Quickstart](#quickstart)
 - [Batch & Leaderboards](#batch--leaderboards)
 - [Scoring](#scoring)
-- [Built-in Cases (32) + Full Suite (230)](#built-in-cases)
+- [Built-in Cases (32) + Full Suite (264)](#built-in-cases)
 - [Star History](#star-history)
 - [Documentation](#documentation)
 - [Architecture](#architecture)
@@ -152,7 +152,7 @@ categories: `single_tool`, `complex_args`, `multi_tool`,
 `type_safety`, `hallucination`, `parallel_calls`, `dependency_chain`,
 `conversation`, `instruction_conflict`, `edge`.
 
-**Full suite (230 cases):** `--suite full` adds 198 domain cases
+**Full suite (264 cases):** `--suite full` adds 232 domain cases
 (calendar, finance, SQL, file ops, e-commerce, code tools, multilingual,
 safety/injection/recovery/state) with `train`/`held_out` splits.
 

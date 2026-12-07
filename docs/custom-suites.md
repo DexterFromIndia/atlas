@@ -39,9 +39,9 @@ Types: `exact`, `regex`, `numeric`, `date`, `set`, `any_of`, `llm_judge`,
 scorer picks the best tool-overlap/argument match without mutating
 the case.
 
-## Suite v2 (`--suite full`, 230 cases)
+## Suite v2 (`--suite full`, 264 cases)
 
-32 builtin + 198 extended (`src/atlas/cases/domains.py`): calendar,
+32 builtin + 232 extended (`src/atlas/cases/domains.py`): calendar,
 finance, SQL, file ops, e-commerce, code tools, multilingual
 (es/fr/de/hi/pt/it), safety/injection/recovery/state/matcher coverage.
 `SUITE_VERSION=2.0.0`; use `--split train|held_out` for held-out

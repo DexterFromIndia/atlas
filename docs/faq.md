@@ -20,7 +20,7 @@ explains each failure.
 `--difficulty hard`, `--category multi_tool`, or `--case <id>`.
 
 **What is suite v2 / `--suite full`?**
-230 cases (32 builtin + 198 domain cases) with `train`/`held_out`
+264 cases (32 builtin + 232 domain cases) with `train`/`held_out`
 splits and multilingual filtering — see [Custom suites](custom-suites.md).
 
 **How do I add a new provider / tool / case?**

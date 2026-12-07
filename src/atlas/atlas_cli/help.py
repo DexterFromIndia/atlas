@@ -16,7 +16,7 @@ from atlas.atlas_cli.terminal import _version, bold, cyan, dim
 # name -> (tagline, [example invocations])
 COMMAND_INFO: dict[str, tuple[str, list[str]]] = {
     "run": (
-        "Benchmark one model against the suite (32 builtin / 230 full)",
+        "Benchmark one model against the suite (32 builtin / 264 full)",
         [
             "atlas run -m qwen3.5:2b",
             "atlas run -m qwen3.5:2b --difficulty hard -v",
