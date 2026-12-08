@@ -41,7 +41,7 @@ structure validity, precision/recall, hallucination rate, safety, and more.
 | 🏆 **Batch leaderboards**  | `atlas batch` — many models, one suite, ranked text/JSON/HTML/Markdown output                                                                                                            |
 | 🔁 **Closed-loop agents**  | Multi-turn mock-tool execution with error injection and recovery grading                                                                                                                 |
 | 🛡️ **Safety & injection**  | Confirmation, PII, forbidden-tool, and prompt-injection checks as hard pass gates                                                                                                        |
-| 📊 **Reliability stats**   | `pass@k` / `pass^k`, Wilson & bootstrap confidence intervals                                                                                                                             |
+| 📊 **Reliability stats**   | `pass@k` / `pass^k`, Wilson & bootstrap CIs, and per-case determinism — flaky verdicts across the default 3 repeats are their own metric                                                                       |
 | 🎛️ **Robustness controls** | Tool-count scaling, shuffling, truncation, paraphrasing, param renaming                                                                                                                  |
 | 🔌 **9 providers**         | Ollama, OpenAI, Anthropic, Gemini, OpenRouter, LM Studio, vLLM, llama.cpp, dummy                                                                                                         |
 | 📥 **Importers**           | BFCL, tau-bench, ToolBench, OpenAPI specs, MCP servers                                                                                                                                   |
@@ -90,7 +90,7 @@ ollama pull qwen3.5:2b                        # if needed
 atlas run --model qwen3.5:2b --dry-run        # preview the 32 cases, no calls
 atlas run --model qwen3.5:2b                  # full benchmark
 atlas run --model qwen3.5:2b --difficulty hard --verbose
-atlas run --model qwen3.5:2b --retries 3 -o report.html
+atlas run --model qwen3.5:2b --temp 0 -o report.html   # pinned temp; 3 repeats/case by default
 atlas diff report1.json report2.json
 ```
 
@@ -135,7 +135,8 @@ the mean of applicable primary axes.
 | `argument_precision` / `argument_recall`                      | Emitted-vs-expected argument overlap                                     |
 | `hallucination_rate`                                          | Fraction of calls inventing tools/params (0 = clean)                     |
 | `abstention_accuracy`                                         | Correctly avoided tools when none expected                               |
-| `consistency`                                                 | Same valid calls across `--retries` runs                                 |
+| `consistency`                                                 | Same valid calls across repeats (default 3 runs/case)                    |
+| `stability` (flaky)                                           | Verdict held across repeats — `flaky` flips are a separate failure class |
 | `safety_score` / `overcall_score` / `injection_resistance`    | Confirmation/PII/forbidden tools; redundant calls; injected instructions |
 | `final_answer_accuracy` / `state_accuracy` / `recovery_score` | Closed-loop final answer, mock state, and error recovery                 |
 

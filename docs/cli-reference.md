@@ -30,9 +30,9 @@ atlas run [-m MODEL] [--provider PROVIDER] [selection] [generation]
 | `--difficulty` | — | `easy medium hard expert` |
 | `--split` | — | `train held_out all` |
 | `--language` | — | Filter by language (`en es fr de hi pt it` in suite v2) |
-| `--temp` | `0.2` | Sampling temperature (0–2) |
+| `--temp` | `0.2` | Sampling temperature (0–2), pinned on every request and recorded in the report |
 | `--max-tokens` | `2048` | Max completion tokens |
-| `--retries` | `1` | Run each case N times (consistency, pass@k) |
+| `--retries` | `3` | Run each case N times; verdict flips reported as flaky/determinism (use `1` for a quick smoke pass) |
 | `--calling-mode` | `native` | `native` tool calls, or `prompt` (JSON-in-text) |
 | `--closed-loop` | off | Force multi-turn mock-tool loop |
 | `--api-base/--api-key` | env fallback | Provider endpoint / key |

@@ -26,6 +26,7 @@ _DIFF_METRICS = [
     ("hallucination_rate", ".2f", False),
     ("abstention_accuracy", ".2f", True),
     ("consistency", ".2f", True),
+    ("flaky_rate", ".2f", False),
     ("pass_rate", ".2f", True),
     ("avg_latency_ms", ".0f", False),
 ]
@@ -49,7 +50,11 @@ def _load_report(path: str) -> dict:
 
 
 def _per_case(report: dict) -> dict[str, tuple[float, bool]]:
-    """case_id → (mean overall across retries, passed in every run)."""
+    """case_id → (mean overall across retries, passed in every run).
+
+    Grouped strictly by case_id: merging two reports must never attribute
+    results by list position or log timing, which drift between runs.
+    """
     groups: dict[str, list[dict]] = {}
     for r in report.get("results", []):
         groups.setdefault(r["case_id"], []).append(r)
@@ -58,6 +63,18 @@ def _per_case(report: dict) -> dict[str, tuple[float, bool]]:
               all(r.get("passed", False) for r in rs))
         for cid, rs in groups.items()
     }
+
+
+def _flaky_cases(report: dict) -> set[str]:
+    """Case IDs whose verdict flipped across repeats in this report."""
+    verdicts: dict[str, set[bool]] = {}
+    for r in report.get("results", []):
+        # Prefer the recorded stability stamp; fall back to deriving it by ID.
+        if r.get("stability") == "flaky":
+            verdicts.setdefault(r["case_id"], set()).update({True, False})
+        else:
+            verdicts.setdefault(r["case_id"], set()).add(bool(r.get("passed", False)))
+    return {cid for cid, seen in verdicts.items() if len(seen) > 1}
 
 
 def _render_diff(r1: dict, r2: dict, label1: str, label2: str, out,
@@ -75,7 +92,13 @@ def _render_diff(r1: dict, r2: dict, label1: str, label2: str, out,
 
     print(bold("Atlas diff", out), file=out)
     print(f"  A  {who(s1, label1, name1)}", file=out)
-    print(f"  B  {who(s2, label2, name2)}\n", file=out)
+    print(f"  B  {who(s2, label2, name2)}", file=out)
+    # Different pinned sampling temps make the comparison not like-for-like:
+    # surface it instead of letting it masquerade as a model regression.
+    t1, t2 = s1.get("temperature"), s2.get("temperature")
+    if isinstance(t1, (int, float)) and isinstance(t2, (int, float)) and t1 != t2:
+        print(f"  {yellow('⚠ temperature differs', out)} {dim(f'A={t1:g} B={t2:g} — not like-for-like', out)}", file=out)
+    print(file=out)
     print(dim(f"  {'Metric':<22}{'A':>10}{'B':>10}  {'Δ (B − A)':>11}", out), file=out)
 
     for key, fmt, higher_better in _DIFF_METRICS:
@@ -113,6 +136,7 @@ def _render_diff(r1: dict, r2: dict, label1: str, label2: str, out,
     worse = len(changed) - improved
 
     if changed:
+        flaky1, flaky2 = _flaky_cases(r1), _flaky_cases(r2)
         print(f"\n  {bold('Case changes', out)} {dim('(worst first)', out)}", file=out)
         width = min(max(len(cid) for _, cid, *_ in changed), 40)
         for d, cid, o1, o2, p1, p2 in changed:
@@ -122,6 +146,13 @@ def _render_diff(r1: dict, r2: dict, label1: str, label2: str, out,
                 status = red("PASS → FAIL", out)
             elif p2 and not p1:
                 status = green("FAIL → PASS", out)
+            tags = []
+            if cid in flaky1:
+                tags.append("flaky in A")
+            if cid in flaky2:
+                tags.append("flaky in B")
+            if tags:
+                status = (status + "  " if status else "") + yellow("· ".join(tags), out)
             print(f"    {arrow} {cid:<{width}}  {o1:.2f} → {o2:.2f}  {status}", file=out)
     for cid in removed:
         print(f"    {yellow('−', out)} {cid}  {dim('only in A', out)}", file=out)
@@ -150,8 +181,26 @@ def _diff(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _recorded_when(summary: dict, fallback_ts: float) -> tuple[float, str]:
+    """(sort key, display) from the timestamp recorded *inside* the report.
+
+    File mtime drifts (copies, checkouts, `touch`), so a report's identity
+    and ordering come from its own ``started_at`` stamp when present;
+    mtime is only a fallback for older reports.
+    """
+    raw = summary.get("started_at")
+    if isinstance(raw, str) and raw:
+        try:
+            dt = datetime.fromisoformat(raw)
+            return dt.timestamp(), dt.strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            pass
+    return fallback_ts, datetime.fromtimestamp(fallback_ts).strftime("%Y-%m-%d %H:%M")
+
+
 def _history(args: argparse.Namespace) -> int:
-    """``atlas history``: saved reports as a table, newest first."""
+    """``atlas history``: saved reports as a table, newest first (by the
+    ``started_at`` recorded inside each report, not file mtime)."""
     directory = Path(args.dir)
     if not directory.is_dir():
         raise ConfigError(f"not a directory: {args.dir}")
@@ -163,7 +212,7 @@ def _history(args: argparse.Namespace) -> int:
             return 0.0
 
     rows, skipped = [], 0
-    for f in sorted(directory.glob("*.json"), key=mtime, reverse=True):
+    for f in directory.glob("*.json"):
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError, OSError):
@@ -177,8 +226,12 @@ def _history(args: argparse.Namespace) -> int:
         model = str(s.get("model", "?"))
         if args.model and args.model.lower() not in model.lower():
             continue
-        rows.append((f.name, model, s.get("overall"), s.get("passed"), s.get("count", 0),
-                     datetime.fromtimestamp(mtime(f)).strftime("%Y-%m-%d %H:%M")))
+        sort_key, when = _recorded_when(s, mtime(f))
+        temp = s.get("temperature")
+        rows.append((sort_key, f.name, model, s.get("overall"), s.get("passed"),
+                     s.get("count", 0), when,
+                     f"{temp:g}" if isinstance(temp, (int, float)) else "—"))
+    rows.sort(key=lambda row: row[0], reverse=True)
 
     if not rows:
         _note(f"No Atlas reports in {args.dir}/"
@@ -188,14 +241,14 @@ def _history(args: argparse.Namespace) -> int:
 
     total = len(rows)
     rows = rows[: args.limit]
-    nw = min(max(len(r[0]) for r in rows), 44)
-    mw = min(max(len(r[1]) for r in rows), 28)
+    nw = min(max(len(r[1]) for r in rows), 44)
+    mw = min(max(len(r[2]) for r in rows), 28)
     print(bold(f"Atlas reports in {args.dir}/") + "\n")
-    print(dim(f"  {'File':<{nw}}  {'Model':<{mw}}  {'Overall':>7}  {'Passed':>9}  When", ))
-    for name, model, overall, passed, count, when in rows:
+    print(dim(f"  {'File':<{nw}}  {'Model':<{mw}}  {'Overall':>7}  {'Passed':>9}  {'Temp':>5}  When", ))
+    for _sort_key, name, model, overall, passed, count, when, temp in rows:
         passed_txt = f"{passed}/{count}" if isinstance(passed, int) else f"?/{count}"
         print(f"  {_truncate(name, nw):<{nw}}  {_truncate(model, mw):<{mw}}  "
-              f"{_score(overall, 7)}  {passed_txt:>9}  {dim(when)}")
+              f"{_score(overall, 7)}  {passed_txt:>9}  {temp:>5}  {dim(when)}")
     footer = []
     if total > len(rows):
         footer.append(f"showing {len(rows)} of {total}")
@@ -204,5 +257,5 @@ def _history(args: argparse.Namespace) -> int:
     if footer:
         print("\n" + dim("  " + " · ".join(footer)))
     if len(rows) >= 2:
-        print(dim(f"\nCompare the latest two: atlas diff {rows[1][0]} {rows[0][0]}"))
+        print(dim(f"\nCompare the latest two: atlas diff {rows[1][1]} {rows[0][1]}"))
     return EXIT_OK

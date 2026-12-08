@@ -104,6 +104,10 @@ def _run(args: argparse.Namespace) -> int:
         print(f"{dim('report →', sys.stderr)} {args.output}", file=sys.stderr)
     if errors:
         _note(f"{errors} case(s) hit provider errors — check `atlas doctor` and the provider logs.")
+    repeats = summary.get("repeats", getattr(args, "retries", None))
+    if repeats is not None and repeats < 3:
+        _note(f"repeats={repeats}: verdict flips (non-determinism) can't be detected "
+              "below 3 — rerun with --retries 3+ for a determinism measurement.")
 
     # Gates.
     code = EXIT_OK

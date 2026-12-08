@@ -7,12 +7,13 @@ import os
 
 from atlas.atlas_cli.constants import DIFFICULTIES, PROVIDER_CHOICES
 from atlas.atlas_cli.terminal import _version
+from atlas.models import DEFAULT_RETRIES, DEFAULT_TEMPERATURE
 
 _RUN_EXAMPLES = """\
 examples:
   atlas run -m qwen3.5:2b                         quick run, text report
   atlas run -m qwen3.5:2b --difficulty hard -v    only hard cases, per-call detail
-  atlas run -m qwen3.5:2b --retries 3 -o out.html  consistency run, HTML report
+  atlas run -m qwen3.5:2b --retries 5 -o out.html  deeper determinism probe (3 by default), HTML report
   atlas run -m qwen3.5:2b -o new.json --baseline old.json --fail-on-regression
   atlas run -m qwen3.5:2b --format json | jq .summary.overall
 
@@ -100,15 +101,17 @@ def _add_run_parser(subcommands) -> None:
     generation.add_argument(
         "--temp",
         type=_temperature,
-        default=0.2,
-        help="Temperature (default: 0.2)",
+        default=DEFAULT_TEMPERATURE,
+        help="Sampling temperature, pinned on every request and recorded in the "
+             "report (default: 0.2)",
     )
     generation.add_argument("--max-tokens", type=_positive_int, default=2048, help="Max completion tokens")
     generation.add_argument(
         "--retries",
         type=_positive_int,
-        default=1,
-        help="Run each case N times to measure consistency",
+        default=DEFAULT_RETRIES,
+        help="Run each case N times (default: 3 — verdict flips/flaky cases are "
+             "reported as their own determinism metric; use 1 for a quick smoke pass)",
     )
     generation.add_argument(
         "--calling-mode",
@@ -215,9 +218,13 @@ Output formats: text (default), json, html, markdown
     parser.add_argument("--difficulty", choices=DIFFICULTIES, help="Filter by difficulty")
     parser.add_argument("--split", choices=["train", "held_out", "all"], help="Suite split: train, held_out, or all")
     parser.add_argument("--language", help="Filter by language")
-    parser.add_argument("--temp", type=_temperature, default=0.2, help="Temperature (default: 0.2)")
+    parser.add_argument("--temp", type=_temperature, default=DEFAULT_TEMPERATURE,
+                        help="Sampling temperature, pinned on every request and recorded "
+                             "in the report (default: 0.2)")
     parser.add_argument("--max-tokens", type=_positive_int, default=2048, help="Max completion tokens")
-    parser.add_argument("--retries", type=_positive_int, default=1, help="Run each case N times to measure consistency")
+    parser.add_argument("--retries", type=_positive_int, default=DEFAULT_RETRIES,
+                        help="Run each case N times (default: 3 — flaky verdicts are "
+                             "reported separately; use 1 for a quick smoke pass)")
     parser.add_argument("--calling-mode", choices=["native", "prompt"], default="native", help="Tool calling mode")
     parser.add_argument("--closed-loop", action="store_true", help="Force closed-loop multi-turn")
     parser.add_argument("--api-base", help="Provider base URL")

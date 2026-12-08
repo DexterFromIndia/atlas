@@ -7,6 +7,8 @@ import copy
 import json
 import logging
 import time
+import uuid
+from datetime import datetime, timezone
 
 from atlas.atlas_runner.case_loading import filter_cases, load_cases
 from atlas.atlas_runner.parsing import response_to_tool_calls
@@ -18,15 +20,37 @@ from atlas.evaluator.perturbations import (
 )
 from atlas.evaluator.reliability import reliability_summary
 from atlas.evaluator.scaling import scale_tools
-from atlas.evaluator.scoring import aggregate_scores, compute_consistency, score_case
+from atlas.evaluator.scoring import (
+    aggregate_scores, classify_case_runs, compute_consistency, score_case,
+)
 from atlas.evaluator.validation import validate_structure
 from atlas.exceptions import ConfigError, ProviderError
 from atlas.models import (
-    EvalResult, ModelConfig, ScoreBreakdown, TestCase, ToolCallResult, TurnLog,
+    DEFAULT_RETRIES, DEFAULT_TEMPERATURE, EvalResult, ModelConfig,
+    ScoreBreakdown, TestCase, ToolCallResult, TurnLog,
 )
 from atlas.providers.base import BaseProvider
 
 logger = logging.getLogger(__name__)
+
+
+def _stamp_result(
+    result: EvalResult,
+    model: ModelConfig,
+    *,
+    run_index: int = 0,
+    run_id: str | None = None,
+) -> EvalResult:
+    """Stamp provenance onto a result: pinned temperature, run identity, repeat.
+
+    Attribution is by case ID (already on the result) + ``run_index`` within
+    ``run_id`` — consumers joining results to cases must use that identity,
+    never log timestamps or list positions.
+    """
+    result.temperature = model.temperature
+    result.run_index = run_index
+    result.run_id = run_id
+    return result
 
 
 def _calling_mode(model: ModelConfig) -> str:
@@ -64,6 +88,8 @@ def run_case_closed_loop(
     case: TestCase,
     *,
     verbose: bool = False,
+    run_index: int = 0,
+    run_id: str | None = None,
 ) -> EvalResult:
     """Execute a bounded mock-tool conversation and grade its final state."""
     toolbox = StatefulToolbox(
@@ -164,6 +190,7 @@ def run_case_closed_loop(
         final_state=toolbox.snapshot(),
         tool_outputs=all_tool_outputs,
     )
+    _stamp_result(result, model, run_index=run_index, run_id=run_id)
     result.turns = turns
     result.final_answer = final_answer
     result.final_state = toolbox.snapshot()
@@ -188,6 +215,8 @@ def run_case(
     case: TestCase,
     *,
     verbose: bool = False,
+    run_index: int = 0,
+    run_id: str | None = None,
 ) -> EvalResult:
     """Run a case once, selecting single-turn or closed-loop execution."""
     extra_params = getattr(model, "extra_params", None) or {}
@@ -195,8 +224,14 @@ def run_case(
         getattr(case, "multi_turn", False)
         or extra_params.get("closed_loop", False)
     ):
-        return run_case_closed_loop(provider, model, case, verbose=verbose)
-    return run_case_single(provider, model, case, verbose=verbose)
+        return run_case_closed_loop(
+            provider, model, case, verbose=verbose,
+            run_index=run_index, run_id=run_id,
+        )
+    return run_case_single(
+        provider, model, case, verbose=verbose,
+        run_index=run_index, run_id=run_id,
+    )
 
 
 def run_case_single(
@@ -205,6 +240,8 @@ def run_case_single(
     case: TestCase,
     *,
     verbose: bool = False,
+    run_index: int = 0,
+    run_id: str | None = None,
 ) -> EvalResult:
     """Run one case once: call the model, convert to calls, score them.
 
@@ -229,6 +266,7 @@ def run_case_single(
         actual_text=response.text,
     )
     # Enrich with performance + provenance fields the scorer doesn't know.
+    _stamp_result(result, model, run_index=run_index, run_id=run_id)
     result.latency_ms = latency_ms
     result.raw_response = response.raw
     result.prompt_tokens = response.prompt_tokens
@@ -240,9 +278,16 @@ def run_case_single(
     return result
 
 
-def _error_result(case: TestCase, model: ModelConfig, exc: Exception) -> EvalResult:
+def _error_result(
+    case: TestCase,
+    model: ModelConfig,
+    exc: Exception,
+    *,
+    run_index: int = 0,
+    run_id: str | None = None,
+) -> EvalResult:
     """Build a failed ``EvalResult`` for a case whose provider call crashed."""
-    return EvalResult(
+    result = EvalResult(
         case_id=case.id,
         category=case.category,
         model_id=model.id,
@@ -252,6 +297,7 @@ def _error_result(case: TestCase, model: ModelConfig, exc: Exception) -> EvalRes
         error_analysis=str(exc),
         difficulty=case.difficulty,
     )
+    return _stamp_result(result, model, run_index=run_index, run_id=run_id)
 
 
 def _print_case_detail(case: TestCase, result: EvalResult) -> None:
@@ -284,6 +330,16 @@ def execute_run(args: argparse.Namespace, reporter=None) -> tuple[dict, list[Eva
     Split out from ``main`` so tests (and future library use) can drive a
     full run without going through argparse/stdout.
     """
+    # Normalize repeats once: default 3 (flaky verdicts hide below that);
+    # a missing/None value from a hand-built namespace gets the same default.
+    _retries_arg = getattr(args, "retries", None)
+    retries = max(1, int(_retries_arg)) if _retries_arg is not None else DEFAULT_RETRIES
+    # One identity per top-level run, stamped inside the report itself so
+    # results are joined by (run_id, case_id, run_index) — never by the
+    # timing/order of lines in a log file or reports on a filesystem.
+    run_id = uuid.uuid4().hex
+    started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
     cases = load_cases(args.suite)
     cases = filter_cases(
         cases,
@@ -291,17 +347,21 @@ def execute_run(args: argparse.Namespace, reporter=None) -> tuple[dict, list[Eva
         category=args.category,
         difficulty=args.difficulty,
     )
-    model = ModelConfig(
-        id=args.model,
-        provider=getattr(args, "provider", "ollama"),
-        temperature=getattr(args, "temp", 0.2),
-        max_tokens=getattr(args, "max_tokens", 2048),
-        calling_mode=getattr(args, "calling_mode", "native") or "native",
-        extra_params={
-            "closed_loop": bool(getattr(args, "closed_loop", False)),
-            "calling_mode": getattr(args, "calling_mode", "native") or "native",
-        },
-    )
+    _temp_arg = getattr(args, "temp", None)
+    try:
+        model = ModelConfig(
+            id=args.model,
+            provider=getattr(args, "provider", "ollama"),
+            temperature=DEFAULT_TEMPERATURE if _temp_arg is None else _temp_arg,
+            max_tokens=getattr(args, "max_tokens", 2048),
+            calling_mode=getattr(args, "calling_mode", "native") or "native",
+            extra_params={
+                "closed_loop": bool(getattr(args, "closed_loop", False)),
+                "calling_mode": getattr(args, "calling_mode", "native") or "native",
+            },
+        )
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
     # Suite split + language filter
     _split = getattr(args, "split", None)
     _lang = getattr(args, "language", None)
@@ -327,11 +387,27 @@ def execute_run(args: argparse.Namespace, reporter=None) -> tuple[dict, list[Eva
         ):
             raise ConfigError("--rename-params must be a JSON object of string keys and values")
 
+    def _run_stamps(summary: dict) -> dict:
+        """Record what this run was (sampling, repeats, identity) in its summary."""
+        summary.update({
+            "run_id": run_id,
+            "started_at": started_at,
+            "model": model.id,
+            "provider": getattr(args, "provider", "ollama"),
+            "temperature": model.temperature,
+            "top_p": model.top_p,
+            "max_tokens": model.max_tokens,
+            "sampling": model.sampling_params(),
+            "retries": retries,
+            "repeats": retries,
+        })
+        return summary
+
     if args.dry_run:
         print(f"Atlas dry run — {len(cases)} cases")
         for c in cases:
             print(f"  {c.id} [{c.category}/{c.difficulty}]: {c.prompt[:80]}")
-        return aggregate_scores([]), []
+        return _run_stamps(aggregate_scores([])), []
 
     provider = make_provider(
         getattr(args, "provider", "ollama"),
@@ -343,12 +419,12 @@ def execute_run(args: argparse.Namespace, reporter=None) -> tuple[dict, list[Eva
             model,
             getattr(args, "provider", "ollama"),
             cases,
-            getattr(args, "retries", 1),
+            retries,
         )
     else:
         print(f"{'=' * 70}")
-        print(f"Atlas — model={_cyan(model.id)} provider={args.provider} "
-              f"cases={len(cases)} retries={args.retries}")
+        print(f"Atlas — model={_cyan(model.id)} provider={getattr(args, 'provider', 'ollama')} "
+              f"cases={len(cases)} retries={retries} temp={model.temperature}")
         print(f"{'=' * 70}")
 
     # Run each case × retries. Provider errors become failed results so one
@@ -356,7 +432,7 @@ def execute_run(args: argparse.Namespace, reporter=None) -> tuple[dict, list[Eva
     all_results: list[EvalResult] = []
     per_case_runs: dict[str, list[EvalResult]] = {}
     for _base_case in cases:
-        for attempt in range(max(1, getattr(args, "retries", 1))):
+        for attempt in range(retries):
             # Apply each transform to a fresh case so retries stay independent.
             case = copy.deepcopy(_base_case)
             if _scale_to:
@@ -369,27 +445,51 @@ def execute_run(args: argparse.Namespace, reporter=None) -> tuple[dict, list[Eva
                 case.prompt = paraphrase_prompt(case.prompt, seed=attempt)
             if rename_mapping:
                 case = rename_params(case, rename_mapping)
+            # Attribute by the case ID captured *before* the provider call:
+            # a provider that mutates its case object cannot misattribute
+            # the result, and grouping never depends on log timing/order.
+            expected_case_id = case.id
             if reporter:
-                reporter.case_start(case, attempt, args.retries)
+                reporter.case_start(case, attempt, retries)
             try:
-                result = run_case(provider, model, case, verbose=args.verbose)
+                result = run_case(
+                    provider, model, case, verbose=args.verbose,
+                    run_index=attempt, run_id=run_id,
+                )
             except ProviderError as e:
                 # With a reporter the error is shown inline; don't also log it
                 # (a log line would tear the live progress display).
                 (logger.debug if reporter else logger.warning)(
-                    "case %s provider error: %s", case.id, e)
-                result = _error_result(case, model, e)
-            result.run_index = attempt
+                    "case %s provider error: %s", expected_case_id, e)
+                result = _error_result(
+                    case, model, e, run_index=attempt, run_id=run_id,
+                )
+            _stamp_result(result, model, run_index=attempt, run_id=run_id)
+            if result.case_id != expected_case_id:
+                logger.warning(
+                    "result case_id %r != requested case %r; attributing to requested ID",
+                    result.case_id, expected_case_id,
+                )
+                result.case_id = expected_case_id
             all_results.append(result)
-            per_case_runs.setdefault(case.id, []).append(result)
+            per_case_runs.setdefault(expected_case_id, []).append(result)
             if reporter:
-                reporter.case_done(case, result, attempt, args.retries)
+                reporter.case_done(case, result, attempt, retries)
             else:
                 status = _ok(result.case_id) if result.passed else _fail(result.case_id)
-                rep = f" (run {attempt + 1}/{args.retries})" if args.retries > 1 else ""
+                rep = f" (run {attempt + 1}/{retries})" if retries > 1 else ""
                 print(f"  {status} overall={result.scores.overall:.2f}{rep}")
 
-    summary = aggregate_scores(all_results)
+    # Stamp per-case stability/consistency onto each result (grouped by the
+    # case ID captured above), so JSON consumers see flaky cases directly
+    # instead of re-deriving them from run order.
+    for runs in per_case_runs.values():
+        info = classify_case_runs(runs)
+        for r in runs:
+            r.stability = info["verdict"]
+            r.scores.consistency = info["consistency"]
+
+    summary = _run_stamps(aggregate_scores(all_results))
     # Reliability: pass@k / pass^k and confidence intervals.
     results_by_case = {
         case_id: [result.passed for result in runs]
@@ -401,7 +501,7 @@ def execute_run(args: argparse.Namespace, reporter=None) -> tuple[dict, list[Eva
     for key, value in reliability.items():
         if key.startswith(("pass_at", "pass_pow")):
             summary[key] = value
-    if args.retries > 1 and per_case_runs:
+    if retries > 1 and per_case_runs:
         summary["consistency"] = (
             sum(compute_consistency(runs) for runs in per_case_runs.values())
             / len(per_case_runs)

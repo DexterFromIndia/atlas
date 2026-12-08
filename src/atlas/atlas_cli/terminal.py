@@ -104,6 +104,7 @@ class LiveReporter:
             n = len(cases)
             head = (
                 f"  {bold('Atlas')}  ·  {cyan(model.id)}  ·  {provider}  ·  "
+                f"temp {getattr(model, 'temperature', '?')}  ·  "
                 f"{n} case{'s' if n != 1 else ''}"
             )
             if retries > 1:
@@ -172,7 +173,9 @@ class LiveReporter:
         score = red(f"{score_plain:>4}") if err else _score(result.scores.overall, 4)
         lat = f"{result.latency_ms / 1000:.1f}s" if getattr(result, "latency_ms", 0) else ""
         extra = f" run {attempt + 1}/{retries}" if retries > 1 else ""
-        line = (f"  {dim(ctr)}  {mark} {_truncate(case.id, self.idw):<{self.idw}}  "
+        # Attribute by the result's own case ID, not the in-flight slot.
+        display_id = getattr(result, "case_id", None) or case.id
+        line = (f"  {dim(ctr)}  {mark} {_truncate(display_id, self.idw):<{self.idw}}  "
                 f"{_difficulty(case.difficulty)} {score}  {dim(f'{lat:>6}')}{dim(extra)}")
         if not result.passed:
             reason = self._reason(result)

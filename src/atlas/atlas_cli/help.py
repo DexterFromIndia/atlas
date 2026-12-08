@@ -20,7 +20,7 @@ COMMAND_INFO: dict[str, tuple[str, list[str]]] = {
         [
             "atlas run -m qwen3.5:2b",
             "atlas run -m qwen3.5:2b --difficulty hard -v",
-            "atlas run -m qwen3.5:2b --retries 3 -o report.html",
+            "atlas run -m qwen3.5:2b --retries 5 -o report.html  # deeper flakiness probe (3 by default)",
             "atlas run -m qwen3.5:2b -o new.json --baseline old.json --fail-on-regression",
             "atlas run -m qwen3.5:2b --suite full --split held_out",
         ],

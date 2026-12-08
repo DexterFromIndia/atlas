@@ -407,6 +407,21 @@ def score_case(
     )
 
 
+def _fingerprint(result: EvalResult, index: int, ordered: bool):
+    """Identity of one run's output for consistency comparison.
+
+    Errored runs get a unique fingerprint (index-scoped) so infra failures
+    LOWER consistency instead of counting as "consistently empty".
+    """
+    if _is_error(result):
+        return ("__error__", index)
+    sig = tuple(
+        (c.name or "", _json.dumps(c.arguments, sort_keys=True, default=str))
+        for c in result.actual_calls
+    )
+    return sig if ordered else tuple(sorted(sig))
+
+
 def compute_consistency(repeated_results: list[EvalResult]) -> float:
     """How consistent are tool calls across repeated runs? Returns 0..1.
 
@@ -421,18 +436,85 @@ def compute_consistency(repeated_results: list[EvalResult]) -> float:
     if len(repeated_results) <= 1:
         return 1.0
     ordered = repeated_results[0].category not in _ORDER_INSENSITIVE_CATEGORIES
-    seen = []
-    for i, r in enumerate(repeated_results):
-        if _is_error(r):
-            seen.append(("__error__", i))
-            continue
-        sig = tuple(
-            (c.name or "", _json.dumps(c.arguments, sort_keys=True, default=str))
-            for c in r.actual_calls
-        )
-        seen.append(sig if ordered else tuple(sorted(sig)))
+    seen = [_fingerprint(r, i, ordered) for i, r in enumerate(repeated_results)]
     most_common_count = Counter(seen).most_common(1)[0][1]
     return most_common_count / len(repeated_results)
+
+
+def classify_case_runs(repeated_results: list[EvalResult]) -> dict:
+    """Classify one case across its repeats, keyed by case ID (caller groups).
+
+    Returns ``verdict`` plus counts — verdict stability is tracked separately
+    from output consistency because they fail differently:
+
+    - ``stable_pass`` / ``stable_fail``: every scored run agreed.
+    - ``flaky``: passes and failures across repeats — a distinct failure
+      class from a consistently wrong answer (often only visible by the
+      third repeat, which is why the harness repeats by default).
+    - ``undetermined``: fewer than 2 scored runs — no evidence either way;
+      never reported as "stable".
+    - ``error``: every run was an infra/provider error.
+
+    ``consistency`` is the output-fingerprint agreement (``None`` when there
+    is only one run), so a case can be verdict-stable yet output-variable.
+    """
+    scored = [r for r in repeated_results if not _is_error(r)]
+    verdicts = [r.passed for r in scored]
+    if not scored:
+        verdict = "error"
+    elif len(scored) == 1:
+        verdict = "undetermined"
+    elif all(verdicts):
+        verdict = "stable_pass"
+    elif not any(verdicts):
+        verdict = "stable_fail"
+    else:
+        verdict = "flaky"
+    return {
+        "verdict": verdict,
+        "runs": len(repeated_results),
+        "scored_runs": len(scored),
+        "error_runs": len(repeated_results) - len(scored),
+        "passes": sum(verdicts),
+        "consistency": compute_consistency(repeated_results) if len(repeated_results) > 1 else None,
+    }
+
+
+def determinism_summary(per_case_runs: dict[str, list[EvalResult]]) -> dict:
+    """Roll per-case repeat classifications (grouped by case ID) into a report block.
+
+    ``flaky_rate`` is over cases with ≥2 scored runs (the only ones that can
+    be observed flaky); ``mean_consistency`` is over cases with ≥2 runs.
+    Both are ``None`` on a single-pass run — absence of evidence, not 1.0.
+    """
+    per_case = {cid: classify_case_runs(runs) for cid, runs in per_case_runs.items()}
+    counts = Counter(info["verdict"] for info in per_case.values())
+    eligible = [cid for cid, info in per_case.items() if info["scored_runs"] >= 2]
+    consistencies = [
+        info["consistency"] for info in per_case.values() if info["consistency"] is not None
+    ]
+    flaky_rate = (
+        counts.get("flaky", 0) / len(eligible) if eligible else None
+    )
+    return {
+        "repeats": max((info["runs"] for info in per_case.values()), default=0),
+        "cases": len(per_case),
+        "stable_pass": counts.get("stable_pass", 0),
+        "stable_fail": counts.get("stable_fail", 0),
+        "flaky": counts.get("flaky", 0),
+        "undetermined": counts.get("undetermined", 0),
+        "error": counts.get("error", 0),
+        "flaky_rate": flaky_rate,
+        # Alias with the feedback's wording: flakiness == observed non-determinism.
+        "non_determinism_rate": flaky_rate,
+        "mean_consistency": (
+            sum(consistencies) / len(consistencies) if consistencies else None
+        ),
+        "flaky_cases": sorted(
+            cid for cid, info in per_case.items() if info["verdict"] == "flaky"
+        ),
+        "per_case": per_case,
+    }
 
 
 def aggregate_scores(results: list[EvalResult]) -> dict:
@@ -478,6 +560,13 @@ def aggregate_scores(results: list[EvalResult]) -> dict:
             for name, rs in grouped.items()
         }
 
+    # Determinism: group by case ID (never by position/timing in the list),
+    # including errored runs so an all-error case classifies as "error".
+    per_case_runs: dict[str, list[EvalResult]] = {}
+    for r in results:
+        per_case_runs.setdefault(r.case_id, []).append(r)
+    determinism = determinism_summary(per_case_runs)
+
     return {
         "count": len(results),
         "scored": len(scored),
@@ -495,6 +584,10 @@ def aggregate_scores(results: list[EvalResult]) -> dict:
         "hallucination_rate": avg("hallucination_rate"),
         "abstention_accuracy": avg("abstention_accuracy"),
         "consistency": avg("consistency"),  # None unless the runner sets it
+        "determinism": determinism,
+        "flaky_cases": determinism["flaky_cases"],
+        "flaky_rate": determinism["flaky_rate"],
+        "non_determinism_rate": determinism["non_determinism_rate"],
         "avg_latency_ms": avg_latency,
         "total_prompt_tokens": total_prompt_tokens,
         "total_completion_tokens": total_completion_tokens,

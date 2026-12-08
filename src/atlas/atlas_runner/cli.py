@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from atlas.atlas_runner.execution import execute_run
+from atlas.models import DEFAULT_RETRIES, DEFAULT_TEMPERATURE
 from atlas.atlas_runner.reporting import (
     format_report_html, format_report_json, format_report_text,
 )
@@ -27,9 +28,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--difficulty", choices=["easy", "medium", "hard", "expert"], help="Run only this difficulty")
     p.add_argument("--output", help="Write report to file")
     p.add_argument("--format", default="text", choices=["text", "json", "html"], help="Report format")
-    p.add_argument("--temp", type=float, default=0.2, help="Temperature")
+    p.add_argument("--temp", type=float, default=DEFAULT_TEMPERATURE, help="Temperature (pinned + recorded)")
     p.add_argument("--max-tokens", type=int, default=2048, help="Max tokens")
-    p.add_argument("--retries", type=int, default=1, help="Run each case N times (consistency)")
+    p.add_argument("--retries", type=int, default=DEFAULT_RETRIES, help="Run each case N times (default 3: determinism/flakiness)")
     p.add_argument("--verbose", "-v", action="store_true", help="Show per-call details")
     p.add_argument("--quiet", "-q", action="store_true", help="Suppress progress output")
     p.add_argument("--dry-run", action="store_true", help="Don't call the model, show cases only")

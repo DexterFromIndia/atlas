@@ -7,6 +7,16 @@ from typing import Any
 
 Difficulty = str
 
+#: Sampling defaults, pinned on every provider request and recorded in every
+#: report. A run must never depend on a provider-side default (some servers
+#: silently fall back to temperature 0.8 when none is sent).
+DEFAULT_TEMPERATURE = 0.2
+
+#: Repeats per case by default. Fewer than 3 hides verdict flips: a flaky
+#: case looks like a pass or a fail depending on luck. Pass ``--retries 1``
+#: explicitly for a quick single-pass smoke run.
+DEFAULT_RETRIES = 3
+
 
 @dataclass
 class ToolDefinition:
@@ -22,7 +32,7 @@ class ToolDefinition:
 class ModelConfig:
     id: str
     provider: str
-    temperature: float = 0.2
+    temperature: float = DEFAULT_TEMPERATURE
     max_tokens: int = 2048
     top_p: float = 1.0
     timeout: int = 60
@@ -30,6 +40,34 @@ class ModelConfig:
     api_key: str | None = None
     extra_params: dict[str, Any] = field(default_factory=dict)
     calling_mode: str = "native"
+
+    def __post_init__(self) -> None:
+        # Pin sampling params at construction: fail loud here rather than let
+        # a provider silently substitute its own default (temperature=None
+        # used to sail through to some providers as "unset" → server default).
+        for name in ("temperature", "top_p"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(
+                    f"ModelConfig.{name} must be a number, got {value!r}; "
+                    "sampling parameters must be pinned explicitly"
+                )
+            setattr(self, name, float(value))
+        if not 0.0 <= self.temperature <= 2.0:
+            raise ValueError(f"ModelConfig.temperature must be between 0 and 2, got {self.temperature}")
+        if not 0.0 <= self.top_p <= 1.0:
+            raise ValueError(f"ModelConfig.top_p must be between 0 and 1, got {self.top_p}")
+        if isinstance(self.max_tokens, bool) or not isinstance(self.max_tokens, int) or self.max_tokens < 1:
+            raise ValueError(f"ModelConfig.max_tokens must be a positive int, got {self.max_tokens!r}")
+
+    def sampling_params(self) -> dict[str, Any]:
+        """The sampling parameters sent on every request — recorded in reports
+        so a later reader can tell exactly what produced a verdict."""
+        return {
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+            "max_tokens": self.max_tokens,
+        }
 
 
 @dataclass
@@ -149,3 +187,19 @@ class EvalResult:
     turns: list[TurnLog] = field(default_factory=list)
     had_tool_error: bool = False
     recovered: bool | None = None
+    # Provenance/identity, stamped by the runner: which case (by ID, never by
+    # log timing/position), which repeat, at what pinned temperature, in
+    # which top-level run, and how the verdict held up across repeats.
+    temperature: float | None = None
+    run_id: str | None = None
+    stability: str | None = None
+
+    @property
+    def result_key(self) -> str:
+        """Stable join key for logs/reports: ``run_id:case_id:run_index``.
+
+        Attribution is by case ID + repeat index within a run — never by
+        timestamp or list position, which drift across merged log files.
+        """
+        head = f"{self.run_id}:" if self.run_id else ""
+        return f"{head}{self.case_id}:{self.run_index}"

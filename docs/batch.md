@@ -45,6 +45,12 @@ One provider per batch (`--provider`, default `ollama`). To compare across
 providers, run one batch per provider — or point an OpenAI-compatible
 provider at each endpoint in turn.
 
+Sampling is pinned and recorded here too: every model in a batch runs at
+the same `--temp` (default 0.2, sent explicitly on every request) and the
+same `--retries` (default 3). Each leaderboard entry carries its
+`temperature`, `repeats`, and `flaky_rate`, so rows are only compared
+like-for-like.
+
 ## Output
 
 Terminal leaderboard (sorted by overall, then pass rate, then name;

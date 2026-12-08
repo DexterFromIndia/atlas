@@ -26,6 +26,17 @@ atlas run -m local-model --provider lmstudio --api-base http://localhost:1234/v1
 atlas run -m dummy --provider dummy            # no calls, harness smoke test
 ```
 
+## Sampling parameters are pinned
+
+Every adapter sends the configured temperature explicitly on each request
+(Ollama under `options.temperature`, Gemini under
+`generationConfig.temperature`, the rest at top level) — a provider-side
+default (e.g. a server silently falling back to 0.8 when no temperature is
+sent) must never be able to flip verdicts. `ModelConfig` rejects an
+unset/out-of-range temperature at startup, and the runner records the
+pinned values in every report (`summary.temperature`, per-result
+`temperature`).
+
 ## Tool calling modes
 
 - `--calling-mode native` (default): provider-native tool calls.

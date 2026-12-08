@@ -13,6 +13,18 @@ atlas run -m qwen3.5:2b --rename-params '{"city":"town"}'
 Compare a perturbed run against a clean baseline with `atlas diff` or
 `--baseline ... --fail-on-regression`.
 
+## Repeats, flakiness & attribution
+
+Cases repeat by default (`--retries 3`), and verdict flips across repeats
+are reported as their own failure class (`flaky` in `summary.determinism`,
+listed per case in the text report) — distinct from a consistently wrong
+answer, and often only visible on the third repeat. Results are attributed
+by the case ID captured before the provider call plus the repeat index
+(`run_id:case_id:run_index`), never by log timing or list position, so
+merged/drifted logs can't misattribute a batch. `atlas history` likewise
+orders reports by the `started_at` recorded inside each report, not by
+file modification time.
+
 ## Safety
 
 Destructive tools without confirmation, PII in arguments,

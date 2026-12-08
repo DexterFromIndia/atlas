@@ -106,6 +106,10 @@ def format_report_text(summary: dict, results: list[EvalResult], model_id: str,
     if errors:
         chips.append(_yellow(f"{errors} errors"))
     meta = f"{total} cases" + (f" · {took}" if took else "")
+    if summary.get("temperature") is not None:
+        meta += f" · temp {summary['temperature']:g}"
+    if summary.get("repeats"):
+        meta += f" · {summary['repeats']} runs/case"
     L.append(f"  {'   '.join(chips)}   {_dim(meta)}")
     L.append("")
     L.append(f"  {_bold('Overall'.ljust(20))} {_bar(overall, 20)} {_num(overall)}")
@@ -129,6 +133,20 @@ def format_report_text(summary: dict, results: list[EvalResult], model_id: str,
             continue
         note = _dim("  lower is better") if lower else ""
         L.append(f"    {label:<20} {_bar(v)} {_num(v, lower)}{note}")
+
+    # Determinism across repeats: flaky (verdict flips) is its own failure
+    # class, reported apart from consistently-wrong cases.
+    det = summary.get("determinism") or {}
+    if det.get("repeats", 0) > 1:
+        flaky_rate = det.get("flaky_rate")
+        flaky_txt = "n/a" if flaky_rate is None else f"{flaky_rate:.0%}"
+        L.append("")
+        det_note = f"({det.get('repeats')} runs/case · flaky {det.get('flaky', 0)} ({flaky_txt}))"
+        L.append(f"  {_bold('Determinism')} {_dim(det_note)}")
+        L.append(f"    {'Stable pass':<20} {det.get('stable_pass', 0)}   "
+                 f"{'Stable fail':<20} {det.get('stable_fail', 0)}")
+        if det.get("flaky_cases"):
+            L.append(f"    {_yellow('Flaky cases:')} {_clip(', '.join(det['flaky_cases']), cols - 20)}")
 
     # Performance
     lat = summary.get("avg_latency_ms")
@@ -168,6 +186,8 @@ def format_report_text(summary: dict, results: list[EvalResult], model_id: str,
         for r in failed_results:
             err = r.notes == "ERROR"
             run = f" · run {r.run_index + 1}" if multi else ""
+            if getattr(r, "stability", None) == "flaky":
+                run += " · flaky"
             score = "ERR" if err else f"{r.scores.overall:.2f}"
             L.append("")
             L.append(f"    {_color('✗', '31')} {_bold(r.case_id)}  "
@@ -225,6 +245,12 @@ def format_report_json(summary: dict, results: list[EvalResult],
                 "completion_tokens": r.completion_tokens,
                 "total_tokens": r.total_tokens,
                 "run_index": r.run_index,
+                # Identity/provenance: join on (run_id, case_id, run_index),
+                # never on position/timing in this list.
+                "run_id": r.run_id,
+                "result_key": r.result_key,
+                "temperature": r.temperature,
+                "stability": r.stability,
                 "final_answer": r.final_answer,
                 "final_state": r.final_state,
                 "had_tool_error": r.had_tool_error,
@@ -234,8 +260,24 @@ def format_report_json(summary: dict, results: list[EvalResult],
         ],
         "model": model_id,
         "provider": provider_name,
+        # Run-level sampling/identity, duplicated from summary so log/report
+        # consumers can attribute a file without digging into the summary.
+        "run_id": summary.get("run_id"),
+        "started_at": summary.get("started_at"),
+        "temperature": summary.get("temperature"),
+        "repeats": summary.get("repeats"),
     }
     return json.dumps(report, indent=2, ensure_ascii=False)
+
+
+def _html_run_meta(summary: dict) -> str:
+    """` · temp 0.2 · 3 runs/case` suffix for the HTML subtitle (when recorded)."""
+    parts = []
+    if summary.get("temperature") is not None:
+        parts.append(f"temp {summary['temperature']:g}")
+    if summary.get("repeats"):
+        parts.append(f"{summary['repeats']} runs/case")
+    return (" · " + html_escape(" · ".join(parts))) if parts else ""
 
 
 def format_report_html(summary: dict, results: list[EvalResult], model_id: str) -> str:
@@ -294,7 +336,7 @@ section {{ margin: 2em 0; }}
 </head>
 <body>
 <h1>Atlas Benchmark Report</h1>
-<p>Model: <strong>{html_escape(str(model_id))}</strong> — {total} cases, {passed} passed, {failed} failed</p>
+<p>Model: <strong>{html_escape(str(model_id))}</strong> — {total} cases, {passed} passed, {failed} failed{_html_run_meta(summary)}</p>
 
 <div class="summary">
 <div class="card"><div class="value">{_f(overall)}</div><div class="label">Overall</div></div>
@@ -302,6 +344,7 @@ section {{ margin: 2em 0; }}
 <div class="card"><div class="value">{_f(summary.get('argument_accuracy'))}</div><div class="label">Arg accuracy</div></div>
 <div class="card"><div class="value">{_f(summary.get('structure_validity'))}</div><div class="label">Structure</div></div>
 <div class="card"><div class="value">{_f(summary.get('hallucination_rate'))}</div><div class="label">Hallucination</div></div>
+<div class="card"><div class="value">{_f(summary.get('flaky_rate'), '.0%')}</div><div class="label">Flaky rate</div></div>
 <div class="card"><div class="value">{_f(summary.get('avg_latency_ms'), '.0f')}ms</div><div class="label">Avg latency</div></div>
 </div>
 

@@ -42,7 +42,15 @@ class GeminiProvider(BaseProvider):
         for m in messages:
             role = "model" if m.get("role") == "assistant" else "user"
             contents.append({"role": role, "parts": [{"text": m.get("content", "")}]})
-        payload: dict[str, Any] = {"contents": contents}
+        # Pin sampling explicitly: omitting generationConfig here used to let
+        # the server substitute its own temperature default (silently).
+        payload: dict[str, Any] = {
+            "contents": contents,
+            "generationConfig": {
+                "temperature": model.temperature,
+                "maxOutputTokens": model.max_tokens,
+            },
+        }
         if tools:
             payload["tools"] = [{"functionDeclarations": [
                 {"name": t.name, "description": t.description, "parameters": t.parameters} for t in tools
