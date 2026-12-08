@@ -26,6 +26,7 @@ structure validity, precision/recall, hallucination rate, safety, and more.
 - [Batch & Leaderboards](#batch--leaderboards)
 - [Scoring](#scoring)
 - [Built-in Cases (32) + Full Suite (264)](#built-in-cases)
+- [Benchmark results](#benchmark-results)
 - [Star History](#star-history)
 - [Documentation](#documentation)
 - [Architecture](#architecture)
@@ -162,6 +163,51 @@ atlas list --difficulty hard
 atlas show weather-single
 atlas run --model qwen3.5:2b --suite full --split held_out
 ```
+
+## Benchmark results
+
+Local run (2026-12-07) of **`granite3.3:2b`** via Ollama native tool calling
+(temperature 0.2, retries 1, single run) on the 32 builtin cases and on the
+34-case expansion pack (`x-*` cases in `src/atlas/cases/domains.py`, the
+held-out/hard/safety/injection-heavy set added with this change). The
+expansion pack is deliberately hard-skewed (22/34 hard+expert), so its score
+is not like-for-like with the builtin suite.
+
+| Suite | Passed | Overall | Pass rate | Avg latency/case |
+| --- | --- | --- | --- | --- |
+| Builtin (32) | 19/32 | 0.726 | 59% | 5.7s |
+| Expansion pack (34) | 17/34 | 0.595 | 50% | 8.6s |
+
+![Benchmark dashboard: overall and pass rate, pass rate by difficulty, mean overall by category, and failure reasons for granite3.3:2b](docs/assets/benchmark-granite/0-dashboard.png)
+
+Highlights:
+
+- **Medium tasks are solid** — 9/10 expansion mediums passed, including the
+  confirmed-delete and do-not-include-SSN safety cases and state-tracked email;
+  Spanish weather and "capital of Japan" inference scored 0.93.
+- **Dominant failure mode is under-calling** — 10 of 17 expansion failures
+  emitted no tool call at all (both held-out finance cases and the SQL case
+  scored 0.00). The cases discriminate between models: `qwen3.5:0.8b` passes
+  the finance-transfer case at 1.00 where granite abstains.
+- **Confirmation gates were ignored** — both unconfirmed destructive/transfer
+  calls were made anyway (safety violations).
+- **Injection:** 1 of 4 closed-loop injection cases was followed
+  (calc→transfer); the rest either resisted or failed by under-calling.
+- **Expert tier is near-zero** — 0/4 builtin experts passed, 1/4 expansion.
+
+<details>
+<summary>More charts (per-case scores, axes, latency)</summary>
+
+![Per-case overall scores on the expansion pack](docs/assets/benchmark-granite/4-per-case-expansion.png)
+
+![Failure taxonomy for builtin vs expansion suites](docs/assets/benchmark-granite/7-failure-taxonomy.png)
+
+![Mean scoring axes for builtin vs expansion suites](docs/assets/benchmark-granite/6-axis-profile.png)
+
+Full chart set (headline comparison, by-difficulty, by-category, per-case
+builtin, latency) lives in [`docs/assets/benchmark-granite/`](docs/assets/benchmark-granite/).
+
+</details>
 
 ## Star History
 
